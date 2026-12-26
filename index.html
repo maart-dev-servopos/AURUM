@@ -1473,6 +1473,86 @@
     .cal-cell.today {
       box-shadow: inset 0 0 0 2px var(--gold-200);
     }
+    .cal-cell {
+      position: relative;
+      width: 100%;
+      min-width: 0;
+      padding: 5px 2px;
+      cursor: pointer;
+      font: inherit;
+      font-family: var(--font-mono);
+    }
+    .cal-cell.empty { cursor: default; }
+    .cal-cell.selected {
+      border-color: var(--gold-200);
+      box-shadow: inset 0 0 0 1px var(--gold-200), 0 0 10px var(--gold-glow);
+      color: var(--gold-100);
+    }
+    .cal-cell.has-tasks { border-color: var(--danger); }
+    .cal-cell.has-tasks.selected { border-color: var(--gold-200); }
+    .cal-task-count {
+      position: absolute;
+      top: 2px;
+      right: 4px;
+      min-width: 15px;
+      height: 15px;
+      padding: 0 3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 99px;
+      background: var(--danger-bg);
+      color: var(--danger);
+      font: 700 9px/1 var(--font-mono);
+    }
+    .cal-day-details {
+      margin-top: 14px;
+      padding: 12px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-input);
+      min-width: 0;
+    }
+    .cal-day-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+    }
+    .cal-task-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 0;
+      border-top: 1px solid var(--border-neutral);
+      min-width: 0;
+    }
+    .cal-task-row > div { min-width: 0; }
+    .cal-task-title { overflow-wrap: anywhere; }
+    .cal-task-meta {
+      margin-top: 3px;
+      color: var(--text-muted);
+      font-size: 11px;
+    }
+    .cal-task-tag {
+      display: inline-flex;
+      margin-right: 6px;
+      padding: 2px 6px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 99px;
+      color: var(--gold-200);
+      font-size: 10px;
+      white-space: nowrap;
+      vertical-align: 1px;
+    }
+    .cal-day-empty {
+      padding: 10px 0 2px;
+      color: var(--text-muted);
+      font-size: 12px;
+    }
 
     /* Pantalla completa del árbol de habilidades */
     body.no-scroll { overflow: hidden; }
@@ -1538,8 +1618,19 @@
     }
     @media (max-width: 560px) {
       .cal-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .cal-cell { min-height: 40px; font-size: 11px; }
+      .cal-grid { gap: 3px; }
+      .cal-cell { min-height: 42px; font-size: 11px; }
+      .cal-task-count { top: 1px; right: 2px; min-width: 13px; height: 13px; font-size: 8px; }
+      .cal-day-details { padding: 10px; }
+      .cal-task-row { align-items: flex-start; }
+      .cal-task-row .btn { flex-shrink: 0; }
       #topbar-xp-text { display: none; }
+    }
+    @media (max-width: 380px) {
+      .cal-nav { justify-content: center; }
+      .cal-nav > div { flex-wrap: wrap; justify-content: center; }
+      .cal-task-row { flex-wrap: wrap; }
+      .cal-task-row .btn { margin-left: auto; }
     }
     @media (max-width: 430px) {
       #btn-replay-portal { display: none; }
@@ -3109,6 +3200,21 @@
         const activeSet = new Set(state.streak.activeDates || []);
         const frozenSet = new Set(state.streak.frozenDates || []);
         const today = todayISO();
+        let selectedDate = today;
+        const dueItems = [];
+        state.subjects.forEach(sub => {
+          (sub.nodes || []).forEach(node => {
+            if (node.deadline && !node.completed) {
+              dueItems.push({ date: node.deadline, type: 'node', title: node.title, subject: sub.name, subjectId: sub.id });
+            }
+          });
+          (sub.exercises || []).forEach(ex => {
+            const deadline = ex.deadline || ex.dueDate || '';
+            if (deadline && !ex.solved) {
+              dueItems.push({ date: deadline, type: 'exercise', title: ex.title, subject: sub.name, subjectId: sub.id });
+            }
+          });
+        });
 
         openModal(
           'Calendario de Racha',
@@ -3130,15 +3236,51 @@
             </div>
           </div>
           <div class="cal-grid" id="cal-grid-wrap"></div>
+          <div class="cal-day-details" id="cal-day-details" aria-live="polite"></div>
           <div style="display:flex; gap:14px; flex-wrap:wrap; margin-top:14px; padding-top:10px; border-top:1px solid var(--border-neutral);" class="xs muted">
             <span><strong style="color:var(--gold-200);">●</strong> Meta cumplida</span>
             <span><strong style="color:#A9CCF5;">❄</strong> Día congelado</span>
             <span><strong style="color:var(--gold-100);">▢</strong> Hoy</span>
+            <span><strong style="color:var(--danger);">●</strong> Pendientes con fecha límite</span>
             <span>${state.streak.freezes >= state.streak.maxFreezes ? 'Congelamientos al máximo (3/3).' : `Próximo congelamiento: ${state.streak.freezeRecoveryDays}/4 días seguidos.`}</span>
           </div>`,
           `<button class="btn btn-primary" type="button" onclick="document.getElementById('modal-close-x').click()">Cerrar</button>`,
           true,
           () => {
+            const paintSelectedDate = () => {
+              const panel = document.getElementById('cal-day-details');
+              if (!panel) return;
+              const dateObj = new Date(`${selectedDate}T00:00:00`);
+              const dateLabel = dateObj.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+              const items = dueItems.filter(item => item.date === selectedDate);
+              panel.innerHTML = `
+                <div class="cal-day-heading">
+                  <strong style="color:var(--gold-100); text-transform:capitalize;">${dateLabel}</strong>
+                  <span class="font-mono xs muted">${items.length} pendiente(s)</span>
+                </div>
+                ${items.length ? items.map(item => `
+                  <div class="cal-task-row">
+                    <div>
+                      <div class="cal-task-title">
+                        <span class="cal-task-tag">${item.type === 'node' ? 'Árbol' : 'Ejercicio'}</span>
+                        <strong>${esc(item.title)}</strong>
+                      </div>
+                      <div class="cal-task-meta">${esc(item.subject)}</div>
+                    </div>
+                    <button class="btn btn-sm btn-ghost" type="button" data-cal-open-subject="${esc(item.subjectId)}" data-cal-open-tab="${item.type === 'node' ? 'tree' : 'exercises'}">Abrir</button>
+                  </div>`).join('') : `<div class="cal-day-empty">No hay ejercicios ni temas pendientes con fecha límite para este día.</div>`}`;
+
+              panel.querySelectorAll('[data-cal-open-subject]').forEach(button => {
+                button.onclick = () => {
+                  ui.view = 'subject';
+                  ui.subjectId = button.dataset.calOpenSubject;
+                  ui.tab = button.dataset.calOpenTab;
+                  closeModal();
+                  render();
+                };
+              });
+            };
+
             const paint = () => {
               const titleEl = document.getElementById('cal-month-title');
               const jumpEl = document.getElementById('cal-month-jump');
@@ -3158,26 +3300,41 @@
                 const isActive = activeSet.has(iso);
                 const isFrozen = !isActive && frozenSet.has(iso);
                 const isToday = iso === today;
-                const cls = `cal-cell ${isActive ? 'active' : isFrozen ? 'frozen' : ''} ${isToday ? 'today' : ''}`;
-                return `<div class="${cls}" title="${iso}${isActive ? ' · Meta cumplida' : isFrozen ? ' · Congelado' : ''}"><span>${day}</span><span class="xs">${isActive ? '✓' : isFrozen ? '❄' : ''}</span></div>`;
+                const taskCount = dueItems.filter(item => item.date === iso).length;
+                const cls = `cal-cell ${isActive ? 'active' : isFrozen ? 'frozen' : ''} ${isToday ? 'today' : ''} ${taskCount ? 'has-tasks' : ''} ${iso === selectedDate ? 'selected' : ''}`;
+                const stateMark = isActive ? '✓' : isFrozen ? '❄' : '';
+                return `<button class="${cls}" type="button" data-cal-date="${iso}" title="${iso}${isActive ? ' · Meta cumplida' : isFrozen ? ' · Congelado' : ''}${taskCount ? ` · ${taskCount} pendiente(s)` : ''}" aria-label="${iso}${taskCount ? `, ${taskCount} pendiente(s)` : ''}" aria-pressed="${iso === selectedDate}"><span>${day}</span><span class="xs">${stateMark}</span>${taskCount ? `<span class="cal-task-count">${taskCount}</span>` : ''}</button>`;
               }).join('');
               wrap.innerHTML = headers + empties + cells;
+              wrap.querySelectorAll('[data-cal-date]').forEach(button => {
+                button.onclick = () => { selectedDate = button.dataset.calDate; paint(); };
+              });
+              paintSelectedDate();
             };
             document.getElementById('cal-prev').onclick = () => {
               const d = new Date(viewYear, viewMonth - 1, 1);
-              viewYear = d.getFullYear(); viewMonth = d.getMonth(); paint();
+              viewYear = d.getFullYear(); viewMonth = d.getMonth();
+              selectedDate = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-01`;
+              paint();
             };
             document.getElementById('cal-next').onclick = () => {
               const d = new Date(viewYear, viewMonth + 1, 1);
-              viewYear = d.getFullYear(); viewMonth = d.getMonth(); paint();
+              viewYear = d.getFullYear(); viewMonth = d.getMonth();
+              selectedDate = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-01`;
+              paint();
             };
             document.getElementById('cal-today').onclick = () => {
               const d = new Date();
-              viewYear = d.getFullYear(); viewMonth = d.getMonth(); paint();
+              viewYear = d.getFullYear(); viewMonth = d.getMonth(); selectedDate = today;
+              paint();
             };
             document.getElementById('cal-month-jump').onchange = (e) => {
               const [y, m] = String(e.target.value || '').split('-');
-              if (y && m) { viewYear = Number(y); viewMonth = Number(m) - 1; paint(); }
+              if (y && m) {
+                viewYear = Number(y); viewMonth = Number(m) - 1;
+                selectedDate = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-01`;
+                paint();
+              }
             };
             paint();
           }
@@ -3931,6 +4088,7 @@
                           <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
                             <span class="diff-badge ${d.cls}">${d.label} +${d.xp} XP</span>
                             <span class="diff-badge">${esc(ex.category || 'Sin categoría')}</span>
+                            ${ex.deadline ? `<span class="diff-badge" style="border-color:var(--danger);color:var(--danger);">Límite: ${esc(ex.deadline)}</span>` : ''}
                             ${ex.solved ? `<span class="diff-badge easy">Resuelto</span>` : ''}
                           </div>
                         </div>
@@ -4242,6 +4400,7 @@
              </datalist>
              <div class="xs muted">Podés escribir una nueva o elegir una ya creada. Vacío = «Sin categoría».</div>
            </div>
+          <div class="field"><label>Fecha límite (opcional)</label><input class="input" type="date" id="m-ex-deadline" value="${esc(existing?.deadline || '')}"><div class="xs muted">El ejercicio aparecerá en el calendario hasta que lo marques como resuelto.</div></div>
           <div class="field"><label>Enunciado</label><textarea class="textarea" id="m-ex-stmt">${esc(existing?.statement || '')}</textarea></div>
            <div class="field">
              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -4342,6 +4501,7 @@
               const data = {
                 title,
                 category: document.getElementById('m-ex-category').value.trim() || 'Sin categoría',
+                deadline: document.getElementById('m-ex-deadline').value,
                 statement: document.getElementById('m-ex-stmt').value.trim(),
                 solution: document.getElementById('m-ex-sol').value.trim(),
                 errorNote: document.getElementById('m-ex-err').value.trim(),
